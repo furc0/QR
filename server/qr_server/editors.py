@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import Depends, HTTPException, File, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ConfigDict
-from .main import app, connect, current_user, org_for, project_admin, stamp, Part, FILES
+from .main import app, connect, current_user, org_for, project_admin, stamp, Part, FILES, require_permission
 from .features import MODELS
 
 
@@ -28,6 +28,7 @@ def require_part(db, pid, oid):
 
 @app.put("/api/parts/{pid}")
 def edit_part(pid: str, data: PartEdit, user=Depends(current_user)):
+    require_permission(user, "card_edit")
     oid = org_for(user)
     values = data.model_dump(exclude={"expected_revision", "summary"})
     values["part_code"] = values["part_code"].strip()
@@ -84,6 +85,7 @@ class BomEdit(BaseModel):
 
 @app.patch("/api/parts/{pid}/bom/{bid}")
 def edit_bom(pid: str, bid: str, data: BomEdit, user=Depends(current_user)):
+    require_permission(user, "bom_edit")
     with connect() as db:
         result = db.execute("UPDATE bom_items SET quantity=?,unit_code=?,position_no=? WHERE id=? AND assembly_part_id=? AND organization_id=?", (data.quantity, data.unit_code, data.position_no, bid, pid, org_for(user)))
         if result.rowcount != 1:
@@ -93,6 +95,7 @@ def edit_bom(pid: str, bid: str, data: BomEdit, user=Depends(current_user)):
 
 @app.delete("/api/parts/{pid}/bom/{bid}")
 def remove_bom(pid: str, bid: str, user=Depends(current_user)):
+    require_permission(user, "bom_edit")
     with connect() as db:
         result = db.execute("DELETE FROM bom_items WHERE id=? AND assembly_part_id=? AND organization_id=?", (bid, pid, org_for(user)))
         if result.rowcount != 1:
@@ -122,6 +125,7 @@ class ModelBatch(BaseModel):
 
 @app.post("/api/parts/{pid}/models/batch")
 def model_batch(pid: str, data: ModelBatch, user=Depends(current_user)):
+    require_permission(user, "model_move" if data.action == "move" else "model_delete")
     oid = org_for(user)
     ids = list(dict.fromkeys(data.ids))
     placeholders = ",".join("?" for _ in ids)
@@ -190,6 +194,7 @@ def checked_model_name(name):
 
 @app.patch("/api/models/{mid}")
 def rename_model(mid: str, data: ModelRename, user=Depends(current_user)):
+    require_permission(user, "model_edit")
     oid = org_for(user)
     name, ext = checked_model_name(data.filename)
     with connect() as db:
@@ -205,6 +210,7 @@ def rename_model(mid: str, data: ModelRename, user=Depends(current_user)):
 
 @app.put("/api/models/{mid}/file")
 async def replace_model(mid: str, file: UploadFile = File(...), user=Depends(current_user)):
+    require_permission(user, "model_edit")
     oid = org_for(user)
     path = None
     try:

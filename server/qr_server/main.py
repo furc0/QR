@@ -32,6 +32,25 @@ def connect():
     finally:
         c.close()
 
+PERMISSION_LABELS = {
+    "card_create": "Создавать карточки деталей и сборок",
+    "card_edit": "Редактировать характеристики карточек",
+    "bom_edit": "Изменять состав сборок",
+    "category_manage": "Создавать, переименовывать и удалять категории",
+    "model_upload": "Загружать 3D-модели",
+    "model_edit": "Переименовывать и заменять 3D-файлы",
+    "model_move": "Перемещать 3D-модели",
+    "model_delete": "Удалять 3D-модели",
+    "document_upload": "Добавлять конструкторскую документацию",
+}
+
+def migrate_0005_member_permissions():
+    with connect() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS member_permissions(
+            user_id TEXT NOT NULL, organization_id TEXT NOT NULL, permission TEXT NOT NULL,
+            PRIMARY KEY(user_id, organization_id, permission),
+            FOREIGN KEY(user_id, organization_id) REFERENCES memberships(user_id, organization_id) ON DELETE CASCADE)""")
+
 def init():
     with connect() as c:
         c.executescript("""
@@ -45,6 +64,7 @@ def init():
         CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL,part_id TEXT NOT NULL REFERENCES parts(id),original_filename TEXT NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS document_versions(id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES documents(id),version_number INTEGER NOT NULL,storage_path TEXT NOT NULL,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,checksum_sha256 TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(document_id,version_number));
         """)
+    migrate_0005_member_permissions()
 init()
 def stamp(): return time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())
 def pw_hash(password,salt=None):
@@ -82,10 +102,22 @@ def current_user(authorization:str|None=Header(default=None)):
             sql += " AND organization_id=?"
             args.append(project)
         membership = c.execute(sql + " ORDER BY rowid LIMIT 1", args).fetchone()
-    if not membership:
-        raise HTTPException(403, "Нет доступа к проекту")
-    user.update(dict(membership))
+        if not membership:
+            raise HTTPException(403, "Нет доступа к проекту")
+        user.update(dict(membership))
+        user["permissions"] = effective_permissions(c, user["id"], user["organization_id"], user["role"])
     return user
+
+def effective_permissions(c, uid, oid, role):
+    if role == "admin":
+        return list(PERMISSION_LABELS)
+    allowed = {r["permission"] for r in c.execute(
+        "SELECT permission FROM member_permissions WHERE user_id=? AND organization_id=?", (uid, oid))}
+    return [key for key in PERMISSION_LABELS if key in allowed]
+
+def require_permission(user, permission):
+    if user["role"] != "admin" and permission not in user["permissions"]:
+        raise HTTPException(403, "Нет разрешения: " + PERMISSION_LABELS[permission])
 
 def org_for(user):
     return user["organization_id"]
@@ -152,7 +184,7 @@ def login(data:Login):
 def me(u=Depends(current_user)):
     with connect() as c:
         orgs=c.execute("SELECT o.id,o.name,m.role FROM organizations o JOIN memberships m ON m.organization_id=o.id WHERE m.user_id=? ORDER BY m.rowid",(u["id"],)).fetchall()
-    return {"active_project_id":org_for(u),"user":{"id":u["id"],"email":u["email"],"display_name":u["display_name"]},"organizations":[dict(x) for x in orgs]}
+    return {"active_project_id":org_for(u),"permissions":u["permissions"],"permission_labels":PERMISSION_LABELS,"user":{"id":u["id"],"email":u["email"],"display_name":u["display_name"]},"organizations":[dict(x) for x in orgs]}
 @app.get("/api/parts")
 def parts(q:str="",kind:str="",u=Depends(current_user)):
     oid=org_for(u); sql="SELECT * FROM parts WHERE organization_id=?"; args=[oid]
@@ -164,6 +196,8 @@ def parts(q:str="",kind:str="",u=Depends(current_user)):
     return [dict(x) for x in rows]
 @app.post("/api/parts")
 def create_part(data:PartCreate,u=Depends(current_user)):
+    require_permission(u,"card_create")
+    if data.parent_id: require_permission(u,"bom_edit")
     if data.kind not in ("part","assembly"): raise HTTPException(400,"Недопустимый тип")
     part_code,title=data.part_code.strip(),data.title.strip()
     if not part_code or not title: raise HTTPException(400,"Код и наименование обязательны")
@@ -199,6 +233,7 @@ def part_detail(pid:str,u=Depends(current_user)):
     return {"part":dict(p),"documents":[dict(x) for x in docs],"bom":[dict(x) for x in bom]}
 @app.post("/api/parts/{pid}/bom")
 def add_bom(pid:str,data:Bom,u=Depends(current_user)):
+    require_permission(u,"bom_edit")
     oid,t=org_for(u),stamp()
     if pid==data.component_part_id: raise HTTPException(400,"Сборка не может содержать саму себя")
     with connect() as c:
@@ -216,6 +251,7 @@ def add_bom(pid:str,data:Bom,u=Depends(current_user)):
     return {"id":bid}
 @app.post("/api/parts/{pid}/documents")
 async def upload(pid:str,file:UploadFile=File(...),u=Depends(current_user)):
+    require_permission(u,"document_upload")
     oid,t=org_for(u),stamp()
     with connect() as c:
         if not c.execute("SELECT 1 FROM parts WHERE id=? AND organization_id=?",(pid,oid)).fetchone(): raise HTTPException(404,"Карточка не найдена")

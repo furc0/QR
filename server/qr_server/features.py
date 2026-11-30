@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from .main import app, connect, org_for, current_user, DATA, FILES, WEB, stamp
+from .main import app, connect, org_for, current_user, DATA, FILES, WEB, stamp, require_permission
 
 router = APIRouter()
 MODELS = DATA / "models"
@@ -57,6 +57,7 @@ def list_categories(u=Depends(current_user)):
 
 @router.post("/api/categories")
 def create_category(data: CategoryInput, u=Depends(current_user)):
+    require_permission(u, "category_manage")
     oid, cid = org_for(u), str(uuid.uuid4())
     name = unicodedata.normalize("NFC", data.name.strip())
     if not name:
@@ -73,6 +74,7 @@ def create_category(data: CategoryInput, u=Depends(current_user)):
 
 @router.patch("/api/categories/{category_id}")
 def rename_category(category_id: str, data: CategoryInput, u=Depends(current_user)):
+    require_permission(u, "category_manage")
     oid = org_for(u)
     name = unicodedata.normalize("NFC", data.name.strip())
     if not name:
@@ -92,6 +94,7 @@ def rename_category(category_id: str, data: CategoryInput, u=Depends(current_use
 
 @router.delete("/api/categories/{category_id}")
 def delete_category(category_id: str, u=Depends(current_user)):
+    require_permission(u, "category_manage")
     oid = org_for(u)
     with connect() as c:
         if not c.execute("SELECT 1 FROM categories WHERE id=? AND organization_id=?",(category_id,oid)).fetchone():
@@ -102,6 +105,7 @@ def delete_category(category_id: str, u=Depends(current_user)):
 
 @router.patch("/api/parts/{part_id}/category")
 def assign_category(part_id: str, data: CategoryAssignment, u=Depends(current_user)):
+    require_permission(u, "card_edit")
     oid = org_for(u)
     with connect() as c:
         if not c.execute("SELECT 1 FROM parts WHERE id=? AND organization_id=?",(part_id,oid)).fetchone():
@@ -183,6 +187,7 @@ def list_models(part_id: str, u=Depends(current_user)):
 
 @router.post("/api/parts/{part_id}/models")
 async def upload_model(part_id: str, file: UploadFile = File(...), u=Depends(current_user)):
+    require_permission(u, "model_upload")
     oid = org_for(u)
     name = Path(file.filename or "model").name[:240]
     ext = Path(name).suffix.lower()
