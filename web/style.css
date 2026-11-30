@@ -62,3 +62,13 @@ body:not(.signed-in):not(.choosing-server) #settings {display:none!important}
 #drawing-content iframe{border:1px solid #607080;width:100%;height: min(75vh,900px);background:white}
 #drawing-content img{max-width:100%;height:auto;background:white}
 #drawing-preview{margin-top:12px}
+
+/* Per-project access controls */
+[data-denied]{display:none!important}
+.access-options{margin:12px 0;padding:12px;border:1px solid #526573;border-radius:6px}
+.access-options label{display:flex;align-items:center;gap:8px;margin:6px 0;font-weight:normal}
+.access-options input[type=checkbox]{width:auto;min-width:0;margin:0}
+.access-options legend{padding:0 6px}
+.access-options small{display:block;margin:6px 0}
+#edit-access{margin-top:18px}
+#member-rows td{vertical-align:top}

@@ -51,6 +51,37 @@ function displayShare(share){
  $("#share-status").textContent=share.permalink?"":"Для выдачи общей ссылки укажите постоянный HTTPS-адрес сервера в файле share-origin.txt в папке базы QR.";
 }
 async function req(p,o={}){const token=S.token;const h=new Headers(o.headers||{});if(S.token)h.set("Authorization","Bearer "+S.token);if(o.body&&!(o.body instanceof FormData))h.set("Content-Type","application/json");const r=await fetch(url(p),{...o,headers:h,signal:o.signal || (o.method ? undefined : AbortSignal.timeout(15000))});const d=await r.json().catch(()=>({}));if(r.status===401 && token && token===S.token && document.body.classList.contains("signed-in")) endSession();if(!r.ok)throw Object.assign(Error(d.detail||"Ошибка "+r.status),{status:r.status});return d}
+function can(...permissions){return S.role==="admin"||permissions.every(key=>S.permissions?.has(key))}
+function applyPermissionUI(){
+ const map={
+  "#new":["card_create"],"#edit-part":["card_edit"],"#create-child":["card_create","bom_edit"],
+  "#add-component":["bom_edit"],"#bom-form":["bom_edit"],"[data-bom-edit],[data-bom-remove]":["bom_edit"],
+  "#category-create,#category-name,[data-rename],[data-delete]":["category_manage"],
+  "#model-upload":["model_upload"],"[data-model-rename],[data-model-replace],#model-replace-form":["model_edit"],
+  "#models-move,#model-move-form":["model_move"],"#models-delete":["model_delete"],"#document-upload":["document_upload"]
+ };
+ for(const [selector,keys] of Object.entries(map))for(const node of document.querySelectorAll(selector))node.toggleAttribute("data-denied",!can(...keys));
+ $("#detail-category").disabled=!can("card_edit");
+ for(const node of document.querySelectorAll(".model-check,#model-select-all"))node.toggleAttribute("data-denied",!(can("model_move")||can("model_delete")));
+}
+function accessOptions(form, selected=[],role="member"){
+ form.elements.role.value=role;
+ const fieldset=form.querySelector(".access-options");fieldset.replaceChildren();
+ const legend=document.createElement("legend");legend.textContent="Разрешённые операции";fieldset.append(legend);
+ const hint=document.createElement("small");hint.textContent="Просмотр каталога, чертежей и моделей и скачивание доступны всем участникам.";fieldset.append(hint);
+ for(const [key,label] of Object.entries(S.permissionLabels||{})){
+  const line=document.createElement("label"),box=document.createElement("input");
+  box.type="checkbox";box.name="permission";box.value=key;box.checked=selected.includes(key);
+  line.append(box,document.createTextNode(label));fieldset.append(line)
+ }
+ const sync=()=>{const admin=form.elements.role.value==="admin";fieldset.disabled=admin;fieldset.hidden=admin};
+ form.elements.role.onchange=sync;sync();
+}
+function accessData(form,data){
+ delete data.permission;
+ data.permissions=form.elements.role.value==="admin"?[]:Array.from(form.querySelectorAll('input[name="permission"]:checked'),x=>x.value);
+ return data;
+}
 function note(t){const x=$("#toast");x.textContent=t;x.classList.add("show");setTimeout(()=>x.classList.remove("show"),2800)}
 function page(p){if(!document.body.classList.contains("signed-in"))return;if(p!=="detail"){stopPreview();closeDrawing();}$("#boot").classList.add("hidden");["catalog","settings","detail","categories","members"].forEach(x=>$("#"+x)?.classList.toggle("hidden",x!==p));$("#heading").textContent=({catalog:"Каталог деталей",settings:"Подключение",detail:"Карточка детали",categories:"Категории",members:"Пользователи и проекты"})[p];document.querySelectorAll("nav button").forEach(x=>x.classList.toggle("active",x.dataset.page===p))}
 function auth(first,msg){
@@ -101,7 +132,8 @@ async function home(){let m=await req("/api/me");
  const active=m.organizations.find(project=>project.id===m.active_project_id);
  document.body.classList.remove("choosing-server");
  document.body.classList.add("signed-in");
- S.project=active.id;
+ S.project=active.id;S.role=active.role;S.userId=m.user.id;S.permissions=new Set(m.permissions||[]);S.permissionLabels=m.permission_labels||{};
+ applyPermissionUI();
  $("#org").textContent=m.user.display_name;
  $("#project-select").replaceChildren(...m.organizations.map(project=>new Option(project.name,project.id,false,project.id===active.id)));
  $("#project-picker").classList.remove("hidden");
@@ -178,7 +210,7 @@ $("#connect").onclick=()=>{const v=$("#remote").value.trim().replace(/\/+$/,"");
 $("#local").onclick=()=>{saveSetting("localStorage","qr_api","");saveSetting("sessionStorage","qr_token","");location.href="/"};
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{if(!document.body.classList.contains("signed-in"))return;page(b.dataset.page);if(b.dataset.page==="catalog")load().catch(x=>note(x.message));if(b.dataset.page==="settings")loadPairing();if(b.dataset.page==="members")refreshMembers().catch(x=>note(x.message));if(b.dataset.page==="categories")loadCategories().then(renderCategories).catch(x=>note(x.message))});
 $("#category-create").onclick=async()=>{const name=$("#category-name").value.trim();if(!name)return note("Введите название категории");try{await req("/api/categories",{method:"POST",body:JSON.stringify({name})});$("#category-name").value="";await loadCategories();renderCategories();note("Категория создана")}catch(e){note(e.message)}};
-function renderCategories(){$("#category-rows").innerHTML=S.categories.map(c=>'<tr><td>'+esc(c.name)+'</td><td>'+c.part_count+'</td><td><button data-rename="'+c.id+'">Переименовать</button> <button data-delete="'+c.id+'">Удалить</button></td></tr>').join("")||'<tr><td colspan="3">Категорий пока нет</td></tr>'}
+function renderCategories(){$("#category-rows").innerHTML=S.categories.map(c=>'<tr><td>'+esc(c.name)+'</td><td>'+c.part_count+'</td><td><button data-rename="'+c.id+'">Переименовать</button> <button data-delete="'+c.id+'">Удалить</button></td></tr>').join("")||'<tr><td colspan="3">Категорий пока нет</td></tr>';applyPermissionUI()}
 $("#category-rows").onclick=async e=>{try{if(e.target.dataset.delete){if(!confirm("Удалить категорию? Детали сохранятся без категории."))return;await req("/api/categories/"+e.target.dataset.delete,{method:"DELETE"})}if(e.target.dataset.rename){const c=S.categories.find(x=>x.id===e.target.dataset.rename),name=prompt("Новое название категории",c.name);if(name===null)return;await req("/api/categories/"+c.id,{method:"PATCH",body:JSON.stringify({name})})}await loadCategories();renderCategories();await load()}catch(x){note(x.message)}};
 $("#detail-category").onchange=async e=>{
  const p=S.currentPart;if(!p)return;
@@ -288,7 +320,7 @@ function renderAssembly(items,isAssembly){
  }
  walk(S.detailId,0,new Set());
  $("#assembly-count").textContent=rows.length+" позиций"+(truncated?" (ограничение отображения)":"");
- $("#assembly-rows").innerHTML=rows.join("")||'<tr><td colspan="5" class="empty">'+(query?"Совпадений не найдено":"В сборку пока не добавлены компоненты")+'</td></tr>';
+ $("#assembly-rows").innerHTML=rows.join("")||'<tr><td colspan="5" class="empty">'+(query?"Совпадений не найдено":"В сборку пока не добавлены компоненты")+'</td></tr>';applyPermissionUI();
 }
 async function fillPartOptions(select,exclude){
  const items=await req("/api/parts");select.replaceChildren(new Option("Выберите карточку",""),...items.filter(p=>p.id!==exclude).sort((a,b)=>a.part_code.localeCompare(b.part_code)).map(p=>new Option(p.part_code+" — "+p.title+(p.kind==="assembly"?" (сборка)":""),p.id)));
@@ -354,7 +386,7 @@ $("#component-detail").onclick=async e=>{
   else if(preview){const models=await req("/api/parts/"+encodeURIComponent(S.selectedComponentId)+"/models"),m=models.find(x=>x.id===preview);if(m)await load3d(m)}
  }catch(x){note(x.message)}
 };
-async function showDetail(id){closeDrawing();S.cardNumber=null;$("#card-number").value="";const d=await req("/api/parts/"+id),p=d.part;S.currentPart=p;renderAssembly(p.kind==="assembly"?await req("/api/parts/"+id+"/tree"):[],p.kind==="assembly");const revisions=await req("/api/parts/"+id+"/revisions");$("#revision-history").replaceChildren(...revisions.map(r=>{const li=document.createElement("li");li.textContent="R"+r.revision+" · "+r.created_at+" · "+r.summary;return li}));$("#detail-title").textContent=p.title;$("#detail-code").textContent=p.part_code;$("#detail-meta").innerHTML="<div>Тип<b>"+(p.kind==="assembly"?"Сборка":"Деталь")+"</b></div><div>Материал<b>"+esc(p.material||"—")+"</b></div><div>Масса<b>"+esc(p.mass||"—")+"</b></div><div>Габариты<b>"+esc(p.dimensions||"—")+"</b></div><div>Ревизия карточки<b>R"+p.revision+"</b></div>";$("#detail-description").textContent=p.description||"Описание не заполнено";const share=await req("/api/parts/"+id+"/share");displayShare(share);try{await displayNumber(id)}catch(e){note(e.message)}$("#detail-category").innerHTML='<option value="">Без категории</option>'+S.categories.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===p.category_id?"selected":"")+'>'+esc(c.name)+'</option>').join("");$("#documents").innerHTML=d.documents.map(x=>"<li>"+esc(x.original_filename)+' <small>Версия '+esc(x.version_number)+'</small> '+(/\.(pdf|png|jpe?g)$/i.test(x.original_filename)?'<button type="button" data-doc-preview="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Просмотр</button> ':"")+'<button type="button" data-doc="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Скачать</button></li>').join("")||"<li>Файлов пока нет</li>";const models=await req("/api/parts/"+id+"/models");S.models=models;$("#model-replace-form").classList.add("hidden");$("#model-select-all").checked=false;$("#model-move-form").classList.add("hidden");$("#models-list").innerHTML=models.map(m=>'<li><label><input type="checkbox" class="model-check" value="'+esc(m.id)+'" aria-label="Выбрать модель"> </label>'+esc(m.original_filename)+' ('+m.file_format+') — '+(["STL","OBJ","STEP","STP"].includes(m.file_format)?'<button type="button" data-model-preview="'+m.id+'">просмотр</button> ':"")+'<button type="button" data-model-download="'+m.id+'" data-filename="'+esc(m.original_filename)+'">скачать</button> <button type="button" data-model-rename="'+esc(m.id)+'">Переименовать</button> <button type="button" data-model-replace="'+esc(m.id)+'">Заменить файл</button></li>').join("")||"<li>3D-модели не добавлены</li>";const preview=models.find(m=>m.id===S.previewModel?.id)||models.find(m=>["STL","OBJ","STEP","STP"].includes(m.file_format));if(preview){if(S.viewer?.modelId!==preview.id||S.previewController)load3d(preview)}else{stopPreview();$("#viewer-note").textContent="Загрузите STL, OBJ или STEP для интерактивного просмотра."}}
+async function showDetail(id){closeDrawing();S.cardNumber=null;$("#card-number").value="";const d=await req("/api/parts/"+id),p=d.part;S.currentPart=p;renderAssembly(p.kind==="assembly"?await req("/api/parts/"+id+"/tree"):[],p.kind==="assembly");const revisions=await req("/api/parts/"+id+"/revisions");$("#revision-history").replaceChildren(...revisions.map(r=>{const li=document.createElement("li");li.textContent="R"+r.revision+" · "+r.created_at+" · "+r.summary;return li}));$("#detail-title").textContent=p.title;$("#detail-code").textContent=p.part_code;$("#detail-meta").innerHTML="<div>Тип<b>"+(p.kind==="assembly"?"Сборка":"Деталь")+"</b></div><div>Материал<b>"+esc(p.material||"—")+"</b></div><div>Масса<b>"+esc(p.mass||"—")+"</b></div><div>Габариты<b>"+esc(p.dimensions||"—")+"</b></div><div>Ревизия карточки<b>R"+p.revision+"</b></div>";$("#detail-description").textContent=p.description||"Описание не заполнено";const share=await req("/api/parts/"+id+"/share");displayShare(share);try{await displayNumber(id)}catch(e){note(e.message)}$("#detail-category").innerHTML='<option value="">Без категории</option>'+S.categories.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===p.category_id?"selected":"")+'>'+esc(c.name)+'</option>').join("");$("#documents").innerHTML=d.documents.map(x=>"<li>"+esc(x.original_filename)+' <small>Версия '+esc(x.version_number)+'</small> '+(/\.(pdf|png|jpe?g)$/i.test(x.original_filename)?'<button type="button" data-doc-preview="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Просмотр</button> ':"")+'<button type="button" data-doc="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Скачать</button></li>').join("")||"<li>Файлов пока нет</li>";const models=await req("/api/parts/"+id+"/models");S.models=models;$("#model-replace-form").classList.add("hidden");$("#model-select-all").checked=false;$("#model-move-form").classList.add("hidden");$("#models-list").innerHTML=models.map(m=>'<li><label><input type="checkbox" class="model-check" value="'+esc(m.id)+'" aria-label="Выбрать модель"> </label>'+esc(m.original_filename)+' ('+m.file_format+') — '+(["STL","OBJ","STEP","STP"].includes(m.file_format)?'<button type="button" data-model-preview="'+m.id+'">просмотр</button> ':"")+'<button type="button" data-model-download="'+m.id+'" data-filename="'+esc(m.original_filename)+'">скачать</button> <button type="button" data-model-rename="'+esc(m.id)+'">Переименовать</button> <button type="button" data-model-replace="'+esc(m.id)+'">Заменить файл</button></li>').join("")||"<li>3D-модели не добавлены</li>";applyPermissionUI();const preview=models.find(m=>m.id===S.previewModel?.id)||models.find(m=>["STL","OBJ","STEP","STP"].includes(m.file_format));if(preview){if(S.viewer?.modelId!==preview.id||S.previewController)load3d(preview)}else{stopPreview();$("#viewer-note").textContent="Загрузите STL, OBJ или STEP для интерактивного просмотра."}}
 function selectedModels(){return Array.from(document.querySelectorAll(".model-check:checked"),x=>x.value)}
 $("#model-select-all").onchange=e=>document.querySelectorAll(".model-check").forEach(x=>x.checked=e.target.checked);
 async function modelBatch(action,target_part_id=null){
@@ -548,14 +580,33 @@ $("#project-select").onchange=async event=>{
 async function refreshMembers(){
  $("#rename-project").elements.name.value=$("#project-select").selectedOptions[0]?.textContent||"";
  const users=await req("/api/project/users");
+ $("#edit-access").classList.add("hidden");
+ for(const selector of ["#create-user","#add-member"])accessOptions($(selector));
  $("#member-rows").replaceChildren(...users.map(user=>{
   const row=document.createElement("tr");
-  for(const value of [user.display_name,user.email,user.role==="admin"?"Администратор":"Участник"]){
-   row.insertCell().textContent=value;
-  }
-  return row;
+  for(const value of [user.display_name,user.email,user.role==="admin"?"Администратор":"Пользователь"])row.insertCell().textContent=value;
+  row.insertCell().textContent=user.role==="admin"?"Полный доступ":(user.permissions?.map(key=>S.permissionLabels[key]).join("; ")||"Только просмотр и скачивание");
+  const cell=row.insertCell();
+  if(user.id===S.userId){cell.textContent="Текущий администратор";return row}
+  const button=document.createElement("button");button.type="button";button.textContent="Настроить";
+  button.onclick=()=>{
+   const form=$("#edit-access");S.accessUserId=user.id;$("#access-person").textContent=user.display_name+" ("+user.email+")";
+   accessOptions(form,user.role==="admin"?[]:user.permissions||[],user.role);
+   form.classList.remove("hidden");form.scrollIntoView({block:"nearest"})
+  };
+  cell.append(button);return row;
  }));
 }
+$("#access-cancel").onclick=()=>$("#edit-access").classList.add("hidden");
+$("#edit-access").onsubmit=async e=>{
+ e.preventDefault();const form=e.currentTarget,button=form.querySelector("button.primary");button.disabled=true;
+ try{
+  const data=accessData(form,{role:form.elements.role.value});
+  if(data.role==="admin"&&!confirm("Предоставить пользователю полный административный доступ к проекту?"))return;
+  await req("/api/project/users/"+encodeURIComponent(S.accessUserId)+"/access",{method:"PATCH",body:JSON.stringify(data)});
+  await refreshMembers();note("Разрешения сохранены")
+ }catch(x){note(x.message)}finally{button.disabled=false}
+};
 
 $("#rename-project").onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;try{const result=await req("/api/project",{method:"PATCH",body:JSON.stringify(Object.fromEntries(new FormData(form)))});$("#project-select").selectedOptions[0].textContent=result.name;note("Название проекта сохранено")}catch(x){note(x.message)}};
 for(const [selector,path] of [["#create-user","/api/project/users"],["#add-member","/api/project/members"],["#create-project","/api/projects"]]){
@@ -565,6 +616,7 @@ for(const [selector,path] of [["#create-user","/api/project/users"],["#add-membe
   if(selector==="#create-user" && !passwordsMatch(form))return;
   const data=Object.fromEntries(new FormData(form));
   delete data.password_confirmation;
+  if(selector!=="#create-project"){accessData(form,data);if(data.role==="admin"&&!confirm("Предоставить полный административный доступ к проекту?"))return}
   button.disabled=true;
   try {
    const result=await req(path,{method:"POST",body:JSON.stringify(data)});
