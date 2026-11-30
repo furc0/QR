@@ -52,7 +52,7 @@ function displayShare(share){
 }
 async function req(p,o={}){const token=S.token;const h=new Headers(o.headers||{});if(S.token)h.set("Authorization","Bearer "+S.token);if(o.body&&!(o.body instanceof FormData))h.set("Content-Type","application/json");const r=await fetch(url(p),{...o,headers:h,signal:o.signal || (o.method ? undefined : AbortSignal.timeout(15000))});const d=await r.json().catch(()=>({}));if(r.status===401 && token && token===S.token && document.body.classList.contains("signed-in")) endSession();if(!r.ok)throw Object.assign(Error(d.detail||"Ошибка "+r.status),{status:r.status});return d}
 function note(t){const x=$("#toast");x.textContent=t;x.classList.add("show");setTimeout(()=>x.classList.remove("show"),2800)}
-function page(p){if(!document.body.classList.contains("signed-in"))return;$("#boot").classList.add("hidden");["catalog","settings","detail","categories","members"].forEach(x=>$("#"+x)?.classList.toggle("hidden",x!==p));$("#heading").textContent=({catalog:"Каталог деталей",settings:"Подключение",detail:"Карточка детали",categories:"Категории",members:"Пользователи и проекты"})[p];document.querySelectorAll("nav button").forEach(x=>x.classList.toggle("active",x.dataset.page===p))}
+function page(p){if(!document.body.classList.contains("signed-in"))return;if(p!=="detail"){stopPreview();closeDrawing();}$("#boot").classList.add("hidden");["catalog","settings","detail","categories","members"].forEach(x=>$("#"+x)?.classList.toggle("hidden",x!==p));$("#heading").textContent=({catalog:"Каталог деталей",settings:"Подключение",detail:"Карточка детали",categories:"Категории",members:"Пользователи и проекты"})[p];document.querySelectorAll("nav button").forEach(x=>x.classList.toggle("active",x.dataset.page===p))}
 function auth(first,msg){
  document.body.classList.remove("signed-in","choosing-server");
  $("#heading").textContent=first?"Создание рабочей области":"Вход в QR";
@@ -220,7 +220,7 @@ $("#document-upload").onsubmit=async e=>{
  e.preventDefault();const form=e.currentTarget,button=form.querySelector("button");button.disabled=true;
  try{await req("/api/parts/"+S.detailId+"/documents",{method:"POST",body:new FormData(form)});form.reset();await showDetail(S.detailId);note("Документ добавлен")}catch(x){note(x.message)}finally{button.disabled=false}
 };
-window.addEventListener("pagehide",closeDrawing);
+window.addEventListener("pagehide",()=>{closeDrawing();stopPreview();S.stepCache=null;S.stepWorker?.terminate();S.stepWorker=null});
 $("#detail-back").onclick=()=>location.href="/";
 $("#models-list").onclick=async e=>{try{const previewId=e.target.dataset.modelPreview;if(previewId){const id=S.detailId,models=await req("/api/parts/"+id+"/models"),model=models.find(x=>x.id===previewId);if(model)await load3d(model);return}const mid=e.target.dataset.modelDownload;if(!mid)return;await downloadBinary("/api/models/"+mid+"/download",e.target.dataset.filename||"model")}catch(x){note(x.message)}};
 $("#model-upload").onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,id=S.detailId;try{await req("/api/parts/"+id+"/models",{method:"POST",body:new FormData(form)});form.reset();await showDetail(id);note("3D-модель загружена")}catch(x){note(x.message)}};
@@ -323,7 +323,7 @@ $("#component-detail").onclick=async e=>{
   else if(preview){const models=await req("/api/parts/"+encodeURIComponent(S.selectedComponentId)+"/models"),m=models.find(x=>x.id===preview);if(m)await load3d(m)}
  }catch(x){note(x.message)}
 };
-async function showDetail(id){closeDrawing();const d=await req("/api/parts/"+id),p=d.part;S.currentPart=p;renderAssembly(p.kind==="assembly"?await req("/api/parts/"+id+"/tree"):[],p.kind==="assembly");const revisions=await req("/api/parts/"+id+"/revisions");$("#revision-history").replaceChildren(...revisions.map(r=>{const li=document.createElement("li");li.textContent="R"+r.revision+" · "+r.created_at+" · "+r.summary;return li}));$("#detail-title").textContent=p.title;$("#detail-code").textContent=p.part_code;$("#detail-meta").innerHTML="<div>Тип<b>"+(p.kind==="assembly"?"Сборка":"Деталь")+"</b></div><div>Материал<b>"+esc(p.material||"—")+"</b></div><div>Масса<b>"+esc(p.mass||"—")+"</b></div><div>Габариты<b>"+esc(p.dimensions||"—")+"</b></div><div>Ревизия карточки<b>R"+p.revision+"</b></div>";$("#detail-description").textContent=p.description||"Описание не заполнено";const share=await req("/api/parts/"+id+"/share");displayShare(share);try{await displayNumber(id)}catch(e){note(e.message)}$("#detail-category").innerHTML='<option value="">Без категории</option>'+S.categories.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===p.category_id?"selected":"")+'>'+esc(c.name)+'</option>').join("");$("#documents").innerHTML=d.documents.map(x=>"<li>"+esc(x.original_filename)+' <small>Версия '+esc(x.version_number)+'</small> '+(/\.(pdf|png|jpe?g)$/i.test(x.original_filename)?'<button type="button" data-doc-preview="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Просмотр</button> ':"")+'<button type="button" data-doc="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Скачать</button></li>').join("")||"<li>Файлов пока нет</li>";const models=await req("/api/parts/"+id+"/models");$("#model-select-all").checked=false;$("#model-move-form").classList.add("hidden");$("#models-list").innerHTML=models.map(m=>'<li><label><input type="checkbox" class="model-check" value="'+esc(m.id)+'" aria-label="Выбрать модель"> </label>'+esc(m.original_filename)+' ('+m.file_format+') — '+(["STL","OBJ","STEP","STP"].includes(m.file_format)?'<button type="button" data-model-preview="'+m.id+'">просмотр</button> ':"")+'<button type="button" data-model-download="'+m.id+'" data-filename="'+esc(m.original_filename)+'">скачать</button></li>').join("")||"<li>3D-модели не добавлены</li>";const preview=models.find(m=>["STL","OBJ"].includes(m.file_format));if(preview){$("#viewer-fit").disabled=false;await load3d(preview)}else{$("#viewer-fit").disabled=true;$("#viewer-note").textContent=models.length?"STEP/STP сохранён. Для просмотра необходима CAD-конвертация; исходный файл можно скачать.":"Загрузите STL или OBJ для интерактивного просмотра."}}
+async function showDetail(id){closeDrawing();const d=await req("/api/parts/"+id),p=d.part;S.currentPart=p;renderAssembly(p.kind==="assembly"?await req("/api/parts/"+id+"/tree"):[],p.kind==="assembly");const revisions=await req("/api/parts/"+id+"/revisions");$("#revision-history").replaceChildren(...revisions.map(r=>{const li=document.createElement("li");li.textContent="R"+r.revision+" · "+r.created_at+" · "+r.summary;return li}));$("#detail-title").textContent=p.title;$("#detail-code").textContent=p.part_code;$("#detail-meta").innerHTML="<div>Тип<b>"+(p.kind==="assembly"?"Сборка":"Деталь")+"</b></div><div>Материал<b>"+esc(p.material||"—")+"</b></div><div>Масса<b>"+esc(p.mass||"—")+"</b></div><div>Габариты<b>"+esc(p.dimensions||"—")+"</b></div><div>Ревизия карточки<b>R"+p.revision+"</b></div>";$("#detail-description").textContent=p.description||"Описание не заполнено";const share=await req("/api/parts/"+id+"/share");displayShare(share);try{await displayNumber(id)}catch(e){note(e.message)}$("#detail-category").innerHTML='<option value="">Без категории</option>'+S.categories.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===p.category_id?"selected":"")+'>'+esc(c.name)+'</option>').join("");$("#documents").innerHTML=d.documents.map(x=>"<li>"+esc(x.original_filename)+' <small>Версия '+esc(x.version_number)+'</small> '+(/\.(pdf|png|jpe?g)$/i.test(x.original_filename)?'<button type="button" data-doc-preview="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Просмотр</button> ':"")+'<button type="button" data-doc="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Скачать</button></li>').join("")||"<li>Файлов пока нет</li>";const models=await req("/api/parts/"+id+"/models");$("#model-select-all").checked=false;$("#model-move-form").classList.add("hidden");$("#models-list").innerHTML=models.map(m=>'<li><label><input type="checkbox" class="model-check" value="'+esc(m.id)+'" aria-label="Выбрать модель"> </label>'+esc(m.original_filename)+' ('+m.file_format+') — '+(["STL","OBJ","STEP","STP"].includes(m.file_format)?'<button type="button" data-model-preview="'+m.id+'">просмотр</button> ':"")+'<button type="button" data-model-download="'+m.id+'" data-filename="'+esc(m.original_filename)+'">скачать</button></li>').join("")||"<li>3D-модели не добавлены</li>";const preview=models.find(m=>m.id===S.previewModel?.id)||models.find(m=>["STL","OBJ","STEP","STP"].includes(m.file_format));if(preview){if(S.viewer?.modelId!==preview.id||S.previewController)load3d(preview)}else{stopPreview();$("#viewer-note").textContent="Загрузите STL, OBJ или STEP для интерактивного просмотра."}}
 function selectedModels(){return Array.from(document.querySelectorAll(".model-check:checked"),x=>x.value)}
 $("#model-select-all").onchange=e=>document.querySelectorAll(".model-check").forEach(x=>x.checked=e.target.checked);
 async function modelBatch(action,target_part_id=null){
@@ -342,73 +342,152 @@ $("#model-move-form").onsubmit=async e=>{
  e.preventDefault();const form=e.currentTarget,button=form.querySelector("button.primary");button.disabled=true;
  try{await modelBatch("move",form.elements.target_part_id.value)}catch(x){note(x.message)}finally{button.disabled=false}
 };
+function disposeViewer(){
+ const v=S.viewer;if(!v)return;
+ cancelAnimationFrame(v.frame);v.resizeObserver?.disconnect();
+ v.scene.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(x=>x.dispose());else o.material?.dispose()});
+ v.renderer.clear();v.renderer.dispose();S.viewer=null;
+}
+function stopPreview(){
+ S.previewController?.abort();S.previewController=null;disposeViewer();S.previewModel=null;
+ $("#viewer-fit").disabled=true;$("#model-dimensions").textContent="";
+}
+function parseStep(buffer,quality,signal){
+ return new Promise((resolve,reject)=>{
+  if(signal.aborted){reject(new DOMException("Отменено","AbortError"));return}
+  const worker=S.stepWorker||(S.stepWorker=new Worker("/step-worker.js?v=1"));
+  const cleanup=()=>{signal.removeEventListener("abort",abort);worker.onmessage=null;worker.onerror=null;};
+  const discard=()=>{worker.terminate();if(S.stepWorker===worker)S.stepWorker=null};
+  const abort=()=>{cleanup();discard();reject(new DOMException("Отменено","AbortError"))};
+  signal.addEventListener("abort",abort,{once:true});
+  worker.onmessage=({data})=>{cleanup();if(data.error){discard();reject(Error(data.error))}else resolve(data)};
+  worker.onerror=()=>{cleanup();discard();reject(Error("Ошибка фонового модуля OpenCascade. Проверьте установку STEP runtime."))};
+  try{worker.postMessage({buffer,quality},[buffer])}catch(error){cleanup();discard();reject(error)}
+ });
+}
+$("#viewer-quality").onchange=()=>{if(S.previewModel&&["STEP","STP"].includes(S.previewModel.file_format))load3d(S.previewModel)};
 async function load3d(m){
- const noteEl=$("#viewer-note"),canvas=$("#model-view");$("#viewer-fit").disabled=true;$("#model-dimensions").textContent="";
+ const noteEl=$("#viewer-note"),canvas=$("#model-view");
+ const quality=$("#viewer-quality").value,isStep=["STEP","STP"].includes(m.file_format);
+ S.previewController?.abort();const controller=new AbortController();S.previewController=controller;const signal=controller.signal;
+ S.previewModel=m;$("#viewer-fit").disabled=true;$("#model-dimensions").textContent="";
+ noteEl.textContent="Загрузка 3D-модели…";
+ let pendingRenderer=null,pendingScene=null,pendingObject=null;
  try{
   if(!window.THREE)throw Error("Локальная 3D-библиотека не загружена.");
-  if(m.file_format==="STEP"||m.file_format==="STP"){
-   if(typeof window.occtimportjs!=="function")throw Error("Не загружен модуль OpenCascade. Проверьте файлы web/vendor/occt и повторите запуск.");
-   const runtime=await fetch("/vendor/occt/occt-import-js.wasm",{method:"HEAD"});
-   if(!runtime.ok)throw Error("STEP-просмотр не установлен. Подключите интернет и запустите install_step_runtime.py.");
+  const cacheKey=S.project+":"+m.id+":"+m.checksum_sha256+":"+quality;
+  let cad=isStep&&S.stepCache?.key===cacheKey?S.stepCache.data:null,buffer;
+  if(!cad){
+   if(isStep){
+    const runtime=await fetch("/vendor/occt/occt-import-js.wasm",{method:"HEAD",signal});
+    if(!runtime.ok)throw Error("STEP-просмотр не установлен. Подключите интернет и запустите install_step_runtime.py.");
+   }
+   const response=await fetch(url("/api/models/"+m.id+"/download"),{headers:{Authorization:"Bearer "+S.token},signal});
+   if(!response.ok)throw Error("Не удалось получить файл 3D-модели.");
+   buffer=await response.arrayBuffer();
+   if(isStep){
+    noteEl.textContent="STEP: фоновое построение триангуляции…";
+    cad=await parseStep(buffer,quality,signal);
+    // Cache only one bounded preview, per authenticated project, for repeated opening.
+    S.stepCache=cad.bytes<=64*1024*1024?{key:cacheKey,data:cad}:null;
+   }
   }
-  if(S.viewer){cancelAnimationFrame(S.viewer.frame);S.viewer.resizeObserver?.disconnect();S.viewer.scene.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(x=>x.dispose());else o.material?.dispose()});S.viewer.renderer.dispose();S.viewer.renderer.forceContextLoss();S.viewer=null}
-  const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false});
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.setSize(canvas.clientWidth,canvas.clientHeight,false);
-  const scene=new THREE.Scene();scene.background=new THREE.Color(0x101b23);
-  const camera=new THREE.PerspectiveCamera(42,canvas.clientWidth/Math.max(canvas.clientHeight,1),.01,1e9);
+  if(signal.aborted)return;
+  disposeViewer();
+  const renderer=pendingRenderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.setSize(canvas.clientWidth,Math.max(canvas.clientHeight,1),false);
+  const scene=pendingScene=new THREE.Scene();scene.background=new THREE.Color(0x101b23);
+  const camera=new THREE.PerspectiveCamera(42,Math.max(canvas.clientWidth,1)/Math.max(canvas.clientHeight,1),.01,1e9);
   scene.add(new THREE.HemisphereLight(0xffffff,0x405060,2));
   const key=new THREE.DirectionalLight(0xffffff,2.2);key.position.set(1,2,3);scene.add(key);
   const fill=new THREE.DirectionalLight(0x9bbcff,.7);fill.position.set(-2,-1,-2);scene.add(fill);
-  const response=await fetch(url("/api/models/"+m.id+"/download"),{headers:{Authorization:"Bearer "+S.token}});
-  if(!response.ok)throw Error("Не удалось получить файл 3D-модели.");
-  const buffer=await response.arrayBuffer();let object;
+  let object;
   if(m.file_format==="STL"){const geometry=new THREE.STLLoader().parse(buffer);geometry.computeVertexNormals();object=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:0x91bdb5,metalness:.28,roughness:.42,side:THREE.DoubleSide}))}
   else if(m.file_format==="OBJ"){object=new THREE.OBJLoader().parse(new TextDecoder().decode(buffer));object.traverse(node=>{if(node.isMesh){node.material=new THREE.MeshStandardMaterial({color:0x91bdb5,metalness:.2,roughness:.48,side:THREE.DoubleSide});node.geometry.computeVertexNormals()}})}
   else if(m.file_format==="STEP"||m.file_format==="STP"){
-   noteEl.textContent="STEP: загружаю OpenCascade и строю триангуляцию. Для крупных моделей это может занять некоторое время…";
-   S.occtPromise=S.occtPromise||window.occtimportjs({locateFile:path=>"/vendor/occt/"+path});
-   const occt=await S.occtPromise;
-   const cad=occt.ReadStepFile(new Uint8Array(buffer),{linearUnit:"millimeter",linearDeflectionType:"bounding_box_ratio",linearDeflection:.001,angularDeflection:.5});
-   if(!cad||!cad.success||!Array.isArray(cad.meshes)||!cad.meshes.length)throw Error("OpenCascade не смог построить геометрию из STEP-файла.");
-   object=new THREE.Group();
+   object=new THREE.Group();pendingObject=object;
    for(const part of cad.meshes){
-    const positions=part.attributes?.position?.array;if(!positions||positions.length<9)continue;
-    const geometry=new THREE.BufferGeometry();geometry.setAttribute("position",new THREE.Float32BufferAttribute(positions,3));
-    const normals=part.attributes?.normal?.array;if(normals?.length===positions.length)geometry.setAttribute("normal",new THREE.Float32BufferAttribute(normals,3));
-    let indices=part.index?.array;if(indices?.length){if(Array.isArray(indices[0]))indices=indices.flat();geometry.setIndex(indices)}
+    const positions=part.positions;
+    const geometry=new THREE.BufferGeometry();geometry.setAttribute("position",new THREE.BufferAttribute(positions,3));
+    const normals=part.normals;if(normals?.length===positions.length)geometry.setAttribute("normal",new THREE.BufferAttribute(normals,3));
+    const indices=part.indices;if(indices?.length)geometry.setIndex(new THREE.BufferAttribute(indices,1));
     if(!normals||normals.length!==positions.length)geometry.computeVertexNormals();
     const fallback=Array.isArray(part.color)&&part.color.length>=3?part.color:[0.57,0.74,0.71];
     const faces=Array.isArray(part.brep_faces)?part.brep_faces:[];
     const materials=[],materialByColor=new Map();
     const materialFor=colorValues=>{const values=Array.isArray(colorValues)&&colorValues.length>=3?colorValues:fallback,key=values.map(v=>Number(v).toFixed(5)).join(",");if(!materialByColor.has(key)){materialByColor.set(key,materials.length);materials.push(new THREE.MeshStandardMaterial({color:new THREE.Color(values[0],values[1],values[2]),metalness:.22,roughness:.48,side:THREE.DoubleSide}))}return materialByColor.get(key)};
-    if(indices?.length&&faces.length){for(const face of faces){const first=Math.max(0,Number(face.first)||0),last=Math.max(first,Number(face.last)||first);geometry.addGroup(first*3,(last-first+1)*3,materialFor(face.color))}}
+    if(indices?.length&&faces.length){
+     // Merge adjacent faces of equal color into one draw call, preserve uncolored gaps.
+     let offset=0;const runs=[];
+     const add=(start,count,material)=>{if(count<=0)return;const last=runs[runs.length-1];if(last&&last.start+last.count===start&&last.material===material)last.count+=count;else runs.push({start,count,material})};
+     for(const face of faces){
+      const first=Math.max(offset,Math.min(indices.length,Math.max(0,Number(face.first)||0)*3));
+      const last=Math.min(indices.length,Math.max(first,(Number(face.last)+1)*3||first));
+      if(first>offset)add(offset,first-offset,materialFor(fallback));
+      add(first,last-first,materialFor(face.color));offset=last;
+     }
+     if(offset<indices.length)add(offset,indices.length-offset,materialFor(fallback));
+     for(const run of runs)geometry.addGroup(run.start,run.count,run.material);
+    }
     if(!materials.length)materials.push(new THREE.MeshStandardMaterial({color:new THREE.Color(fallback[0],fallback[1],fallback[2]),metalness:.22,roughness:.48,side:THREE.DoubleSide}));
     const mesh=new THREE.Mesh(geometry,materials.length===1?materials[0]:materials);
     mesh.name=part.name||"STEP body";object.add(mesh);
    }
    if(!object.children.length)throw Error("STEP-файл прочитан, но триангуляция не содержит отображаемых тел.");
   }
-  else throw Error("Формат этой 3D-модели не поддерживается для просмотра.");const bounds=new THREE.Box3().setFromObject(object),center=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3()),maxDim=Math.max(size.x,size.y,size.z);
+  else throw Error("Формат этой 3D-модели не поддерживается для просмотра.");pendingObject=object;const bounds=new THREE.Box3().setFromObject(object),center=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3()),maxDim=Math.max(size.x,size.y,size.z);
   if(!Number.isFinite(maxDim)||maxDim<=0)throw Error("В модели нет корректной геометрии.");
   object.position.sub(center);scene.add(object);const dimensionUnit=(m.file_format==="STEP"||m.file_format==="STP")?"мм (выход OpenCascade)":"единицы исходной модели — не определены";$("#model-dimensions").textContent="Габариты модели: "+size.x.toFixed(2)+" × "+size.y.toFixed(2)+" × "+size.z.toFixed(2)+" "+dimensionUnit;
   const grid=new THREE.GridHelper(maxDim*4,20,0x38505b,0x263943);grid.position.y=-size.y/2;scene.add(grid);
+  const meshes=[];let triangleCount=0;
+  object.traverse(node=>{if(node.isMesh){meshes.push(node);triangleCount+=(node.geometry.index?.count||node.geometry.attributes.position.count)/3}});
+  const edgeObjects=[];let edgesBuilt=false;
+  const showEdges=enabled=>{
+   if(enabled&&!edgesBuilt){
+    for(const mesh of meshes){
+     const material=new THREE.LineBasicMaterial({color:0x23343d,transparent:true,opacity:.92});
+     const line=new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry,25),material);
+     mesh.add(line);edgeObjects.push(line);
+     for(const m of (Array.isArray(mesh.material)?mesh.material:[mesh.material])){m.polygonOffset=true;m.polygonOffsetFactor=1;m.polygonOffsetUnits=1}
+    }
+    edgesBuilt=true;
+   }
+   for(const line of edgeObjects)line.visible=enabled;
+  };
+  const automaticEdges=triangleCount<=200000;
+  if(!automaticEdges)$("#viewer-edges").checked=false;
+  showEdges($("#viewer-edges").checked);
   const target=new THREE.Vector3(0,0,0),radius=maxDim/2;
   const fit=()=>{const distance=(radius/Math.sin(THREE.MathUtils.degToRad(camera.fov/2)))*1.25;camera.position.copy(target).add(new THREE.Vector3(distance*.9,distance*.72,distance*1.05));camera.near=Math.max(radius/10000,.001);camera.far=Math.max(radius*100,1000);camera.updateProjectionMatrix();camera.lookAt(target)};
   fit();let pointer=null,mode="rotate",theta=0,phi=0,distance=camera.position.distanceTo(target);
   const syncAngles=()=>{const spherical=new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));theta=spherical.theta;phi=spherical.phi;distance=spherical.radius};syncAngles();
-  const updateCamera=()=>{camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(distance,phi,theta)));camera.lookAt(target)};
+  const updateCamera=()=>{camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(distance,phi,theta)));camera.lookAt(target);requestDraw()};
   canvas.oncontextmenu=e=>e.preventDefault();
   canvas.onpointerdown=e=>{mode=e.button===2||e.button===1?"pan":"rotate";pointer={x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId)};
   canvas.onpointerup=()=>pointer=null;canvas.onpointercancel=()=>pointer=null;
   canvas.onpointermove=e=>{if(!pointer)return;const dx=e.clientX-pointer.x,dy=e.clientY-pointer.y;pointer={x:e.clientX,y:e.clientY};if(mode==="rotate"){theta-=dx*.008;phi=Math.max(.02,Math.min(Math.PI-.02,phi-dy*.008))}else{const scale=distance/Math.max(canvas.clientHeight,1)*1.4;const right=new THREE.Vector3().setFromMatrixColumn(camera.matrix,0),up=new THREE.Vector3().setFromMatrixColumn(camera.matrix,1);target.addScaledVector(right,-dx*scale).addScaledVector(up,dy*scale)}updateCamera()};
   canvas.onwheel=e=>{e.preventDefault();distance=Math.max(radius*.03,Math.min(radius*100,distance*Math.exp(e.deltaY*.001)));updateCamera()};
-  $("#viewer-fit").onclick=()=>{target.set(0,0,0);fit();syncAngles()};
-  const resize=()=>{const w=canvas.clientWidth,h=Math.max(canvas.clientHeight,1);renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()};
+  $("#viewer-fit").onclick=()=>{target.set(0,0,0);fit();syncAngles();requestDraw()};
+  const resize=()=>{const w=canvas.clientWidth,h=Math.max(canvas.clientHeight,1);renderer.setSize(w,h,false);camera.aspect=Math.max(w,1)/h;camera.updateProjectionMatrix();requestDraw()};
   const resizeObserver=new ResizeObserver(resize);resizeObserver.observe(canvas);
-  const state={renderer,scene,resizeObserver,frame:0};S.viewer=state;
-  $("#viewer-fit").disabled=false;noteEl.textContent="ЛКМ — вращение · ПКМ/средняя кнопка — перемещение · Колесо — масштаб · Вписать — показать модель целиком. STL/OBJ могут не содержать единиц измерения: проверяйте масштаб по КД.";
-  const draw=()=>{if(S.viewer!==state)return;renderer.render(scene,camera);state.frame=requestAnimationFrame(draw)};draw();
- }catch(error){noteEl.textContent=error.message;note(error.message)}
+  const state={renderer,scene,resizeObserver,frame:0,modelId:m.id,quality};S.viewer=state;
+  pendingRenderer=pendingScene=pendingObject=null;
+  function requestDraw(){if(S.viewer!==state||state.frame)return;state.frame=requestAnimationFrame(()=>{state.frame=0;if(S.viewer===state)renderer.render(scene,camera)})}
+  $("#viewer-edges").onchange=e=>{
+   if(e.target.checked&&!automaticEdges&&!edgesBuilt&&!confirm("Крупная сетка: построение контуров может занять время. Продолжить?")){e.target.checked=false;return}
+   showEdges(e.target.checked);requestDraw();
+  };
+  $("#viewer-fit").disabled=false;noteEl.textContent="ЛКМ — вращение · ПКМ/средняя кнопка — перемещение · Колесо — масштаб · Вписать — показать модель целиком. "+(isStep?"STEP: "+(quality==="fine"?"детальный":"быстрый")+" режим.":"STL/OBJ: проверяйте единицы измерения по КД.")+(!automaticEdges?" Для крупной модели контур отключён при загрузке; включается вручную.":"");
+  requestDraw();
+ }catch(error){
+  if(pendingScene||pendingObject){
+   if(pendingObject&&!pendingObject.parent)pendingScene?.add(pendingObject);
+   pendingScene?.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(x=>x.dispose());else o.material?.dispose()});
+  }
+  pendingRenderer?.dispose();
+  if(signal.aborted)return;
+  noteEl.textContent=error.message;note(error.message);
+ }finally{if(S.previewController===controller)S.previewController=null}
 }
 async function selectProject(id){
  const result=await req("/api/projects/"+encodeURIComponent(id)+"/select",{method:"POST"});
@@ -418,6 +497,7 @@ async function selectProject(id){
 
 async function openProject(id){
  await selectProject(id);
+ stopPreview();S.stepCache=null;S.stepWorker?.terminate();S.stepWorker=null;S.collapsed=new Set();
  history.replaceState(null,"","/");
  if(readSetting("sessionStorage","qr_token")===S.token){ location.reload(); return; }
  $("#search").value="";

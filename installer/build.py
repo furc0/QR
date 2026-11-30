@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 files = [
     "run_qr.ps1", "install_step_runtime.py", "requirements-runtime.txt",
     "THIRD_PARTY_NOTICES.md", "installer/inventory.py",
-    "web/index.html", "web/app.js", "web/style.css",
+    "web/index.html", "web/app.js", "web/step-worker.js", "web/style.css",
     "web/vendor/occt/LICENSE.txt", "web/vendor/occt/occt-import-js.js",
     "web/vendor/three/LICENSE.txt", "web/vendor/three/three.min.js",
     "web/vendor/three/OBJLoader.js", "web/vendor/three/STLLoader.js",

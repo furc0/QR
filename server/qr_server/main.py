@@ -263,7 +263,7 @@ if WEB.exists():
     @app.middleware("http")
     async def revalidate_ui(request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/index.html", "/app.js", "/style.css") or request.url.path.startswith("/parts/"):
+        if request.url.path in ("/", "/index.html", "/app.js", "/step-worker.js", "/style.css") or request.url.path.startswith("/parts/"):
             response.headers["Cache-Control"] = "no-cache"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
