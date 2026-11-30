@@ -8,7 +8,7 @@ from fastapi import Request, FastAPI, Depends, Header, HTTPException, File, Uplo
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 ROOT=Path(__file__).resolve().parents[2]
 DATA=Path(os.getenv("QR_DATA_DIR",ROOT/"data")).resolve()
@@ -112,6 +112,7 @@ class Part(BaseModel):
     dimensions:str=""
     category_id:str|None=None
 class PartCreate(Part):
+    model_config = ConfigDict(extra='forbid')
     parent_id: str | None = None
     quantity: float = Field(default=1, gt=0, allow_inf_nan=False)
 

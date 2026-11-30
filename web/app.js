@@ -19,7 +19,7 @@ if((location.pathname.startsWith("/s/")||location.pathname.startsWith("/n/")||na
 const url=p=>(S.api?S.api.replace(/\/+$/,""):"")+p;
 async function displayNumber(id){
  const data=await req("/api/mobile/parts/"+id+"/number");
- $("#card-number").value=data.number;
+ $("#card-number").value=data.number;S.cardNumber=data.number;if(S.editPart?.id===id)$("#edit-number").value=data.number;
  const block=$("#mark-preview");block.replaceChildren();
  for(const kind of ["qr","datamatrix"]){
   const img=document.createElement("img");img.alt=kind==="qr"?"QR":"Data Matrix";
@@ -137,6 +137,8 @@ function openPartForm(part=null,parent=null){
  $("#description-items").replaceChildren();
  $("#part-form-title").textContent=part?"Редактирование карточки":parent?"Новая запись в сборке":"Новая карточка";
  $("#revision-summary-label").classList.toggle("hidden",!part);
+ $("#edit-number-label").classList.toggle("hidden",!part);
+ $("#edit-number").value=part?(S.cardNumber||"Загрузка…"):"";
  $("#child-quantity-label").classList.toggle("hidden",!parent);
  if(part){
   for(const key of ["part_code","title","kind","category_id","material","mass","dimensions"])form.elements[key].value=part[key]||"";
@@ -181,7 +183,7 @@ $("#category-rows").onclick=async e=>{try{if(e.target.dataset.delete){if(!confir
 $("#detail-category").onchange=async e=>{
  const p=S.currentPart;if(!p)return;
  const category=e.target.value||null;
- try{await req("/api/parts/"+p.id,{method:"PUT",body:JSON.stringify({...p,category_id:category,expected_revision:p.revision,summary:"Изменение категории"})});await showDetail(p.id);note("Категория обновлена")}
+ try{await req("/api/parts/"+p.id,{method:"PUT",body:JSON.stringify({part_code:p.part_code,title:p.title,kind:p.kind,description:p.description,material:p.material,mass:p.mass,dimensions:p.dimensions,category_id:category,expected_revision:p.revision,summary:"Изменение категории"})});await showDetail(p.id);note("Категория обновлена")}
  catch(x){e.target.value=p.category_id||"";note(x.message)}
 };
 $("#share-copy").onclick=async()=>{
@@ -222,7 +224,36 @@ $("#document-upload").onsubmit=async e=>{
 };
 window.addEventListener("pagehide",()=>{closeDrawing();stopPreview();S.stepCache=null;S.stepWorker?.terminate();S.stepWorker=null});
 $("#detail-back").onclick=()=>location.href="/";
-$("#models-list").onclick=async e=>{try{const previewId=e.target.dataset.modelPreview;if(previewId){const id=S.detailId,models=await req("/api/parts/"+id+"/models"),model=models.find(x=>x.id===previewId);if(model)await load3d(model);return}const mid=e.target.dataset.modelDownload;if(!mid)return;await downloadBinary("/api/models/"+mid+"/download",e.target.dataset.filename||"model")}catch(x){note(x.message)}};
+$("#models-list").onclick=async e=>{
+ try{
+  const d=e.target.dataset;
+  if(d.modelRename){
+   const model=S.models.find(m=>m.id===d.modelRename);if(!model)return;
+   const name=prompt("Имя файла (с текущим расширением)",model.original_filename);if(name===null)return;
+   await req("/api/models/"+model.id,{method:"PATCH",body:JSON.stringify({filename:name})});await showDetail(S.detailId);note("Имя модели изменено");return
+  }
+  if(d.modelReplace){
+   const model=S.models.find(m=>m.id===d.modelReplace);if(!model)return;
+   const form=$("#model-replace-form");form.reset();S.replaceModelId=model.id;
+   $("#model-replace-name").textContent=model.original_filename;form.classList.remove("hidden");return
+  }
+  if(d.modelPreview){const model=S.models.find(m=>m.id===d.modelPreview);if(model)await load3d(model);return}
+  if(d.modelDownload)await downloadBinary("/api/models/"+d.modelDownload+"/download",d.filename||"model");
+ }catch(x){note(x.message)}
+};
+$("#model-replace-cancel").onclick=()=>$("#model-replace-form").classList.add("hidden");
+$("#model-replace-form").onsubmit=async e=>{
+ e.preventDefault();const form=e.currentTarget,button=form.querySelector("button.primary");
+ if(!confirm("Заменить исходный 3D-файл? Старая геометрия будет удалена. Номер карточки сохранится."))return;
+ button.disabled=true;
+ try{
+  const id=S.replaceModelId;
+  const result=await req("/api/models/"+id+"/file",{method:"PUT",body:new FormData(form)});
+  if(S.viewer?.modelId===id||S.previewModel?.id===id)stopPreview();
+  S.stepCache=null;form.reset();await showDetail(S.detailId);
+  note("Файл заменён, номер карточки сохранён"+(result.cleanup_failed?" · Старый файл остался на диске":""));
+ }catch(x){note(x.message)}finally{button.disabled=false}
+};
 $("#model-upload").onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,id=S.detailId;try{await req("/api/parts/"+id+"/models",{method:"POST",body:new FormData(form)});form.reset();await showDetail(id);note("3D-модель загружена")}catch(x){note(x.message)}};
 function renderAssembly(items,isAssembly){
  const panel=$("#assembly-panel");panel.classList.toggle("hidden",!isAssembly);
@@ -323,7 +354,7 @@ $("#component-detail").onclick=async e=>{
   else if(preview){const models=await req("/api/parts/"+encodeURIComponent(S.selectedComponentId)+"/models"),m=models.find(x=>x.id===preview);if(m)await load3d(m)}
  }catch(x){note(x.message)}
 };
-async function showDetail(id){closeDrawing();const d=await req("/api/parts/"+id),p=d.part;S.currentPart=p;renderAssembly(p.kind==="assembly"?await req("/api/parts/"+id+"/tree"):[],p.kind==="assembly");const revisions=await req("/api/parts/"+id+"/revisions");$("#revision-history").replaceChildren(...revisions.map(r=>{const li=document.createElement("li");li.textContent="R"+r.revision+" · "+r.created_at+" · "+r.summary;return li}));$("#detail-title").textContent=p.title;$("#detail-code").textContent=p.part_code;$("#detail-meta").innerHTML="<div>Тип<b>"+(p.kind==="assembly"?"Сборка":"Деталь")+"</b></div><div>Материал<b>"+esc(p.material||"—")+"</b></div><div>Масса<b>"+esc(p.mass||"—")+"</b></div><div>Габариты<b>"+esc(p.dimensions||"—")+"</b></div><div>Ревизия карточки<b>R"+p.revision+"</b></div>";$("#detail-description").textContent=p.description||"Описание не заполнено";const share=await req("/api/parts/"+id+"/share");displayShare(share);try{await displayNumber(id)}catch(e){note(e.message)}$("#detail-category").innerHTML='<option value="">Без категории</option>'+S.categories.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===p.category_id?"selected":"")+'>'+esc(c.name)+'</option>').join("");$("#documents").innerHTML=d.documents.map(x=>"<li>"+esc(x.original_filename)+' <small>Версия '+esc(x.version_number)+'</small> '+(/\.(pdf|png|jpe?g)$/i.test(x.original_filename)?'<button type="button" data-doc-preview="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Просмотр</button> ':"")+'<button type="button" data-doc="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Скачать</button></li>').join("")||"<li>Файлов пока нет</li>";const models=await req("/api/parts/"+id+"/models");$("#model-select-all").checked=false;$("#model-move-form").classList.add("hidden");$("#models-list").innerHTML=models.map(m=>'<li><label><input type="checkbox" class="model-check" value="'+esc(m.id)+'" aria-label="Выбрать модель"> </label>'+esc(m.original_filename)+' ('+m.file_format+') — '+(["STL","OBJ","STEP","STP"].includes(m.file_format)?'<button type="button" data-model-preview="'+m.id+'">просмотр</button> ':"")+'<button type="button" data-model-download="'+m.id+'" data-filename="'+esc(m.original_filename)+'">скачать</button></li>').join("")||"<li>3D-модели не добавлены</li>";const preview=models.find(m=>m.id===S.previewModel?.id)||models.find(m=>["STL","OBJ","STEP","STP"].includes(m.file_format));if(preview){if(S.viewer?.modelId!==preview.id||S.previewController)load3d(preview)}else{stopPreview();$("#viewer-note").textContent="Загрузите STL, OBJ или STEP для интерактивного просмотра."}}
+async function showDetail(id){closeDrawing();S.cardNumber=null;$("#card-number").value="";const d=await req("/api/parts/"+id),p=d.part;S.currentPart=p;renderAssembly(p.kind==="assembly"?await req("/api/parts/"+id+"/tree"):[],p.kind==="assembly");const revisions=await req("/api/parts/"+id+"/revisions");$("#revision-history").replaceChildren(...revisions.map(r=>{const li=document.createElement("li");li.textContent="R"+r.revision+" · "+r.created_at+" · "+r.summary;return li}));$("#detail-title").textContent=p.title;$("#detail-code").textContent=p.part_code;$("#detail-meta").innerHTML="<div>Тип<b>"+(p.kind==="assembly"?"Сборка":"Деталь")+"</b></div><div>Материал<b>"+esc(p.material||"—")+"</b></div><div>Масса<b>"+esc(p.mass||"—")+"</b></div><div>Габариты<b>"+esc(p.dimensions||"—")+"</b></div><div>Ревизия карточки<b>R"+p.revision+"</b></div>";$("#detail-description").textContent=p.description||"Описание не заполнено";const share=await req("/api/parts/"+id+"/share");displayShare(share);try{await displayNumber(id)}catch(e){note(e.message)}$("#detail-category").innerHTML='<option value="">Без категории</option>'+S.categories.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===p.category_id?"selected":"")+'>'+esc(c.name)+'</option>').join("");$("#documents").innerHTML=d.documents.map(x=>"<li>"+esc(x.original_filename)+' <small>Версия '+esc(x.version_number)+'</small> '+(/\.(pdf|png|jpe?g)$/i.test(x.original_filename)?'<button type="button" data-doc-preview="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Просмотр</button> ':"")+'<button type="button" data-doc="'+esc(x.id)+'" data-filename="'+esc(x.original_filename)+'">Скачать</button></li>').join("")||"<li>Файлов пока нет</li>";const models=await req("/api/parts/"+id+"/models");S.models=models;$("#model-replace-form").classList.add("hidden");$("#model-select-all").checked=false;$("#model-move-form").classList.add("hidden");$("#models-list").innerHTML=models.map(m=>'<li><label><input type="checkbox" class="model-check" value="'+esc(m.id)+'" aria-label="Выбрать модель"> </label>'+esc(m.original_filename)+' ('+m.file_format+') — '+(["STL","OBJ","STEP","STP"].includes(m.file_format)?'<button type="button" data-model-preview="'+m.id+'">просмотр</button> ':"")+'<button type="button" data-model-download="'+m.id+'" data-filename="'+esc(m.original_filename)+'">скачать</button> <button type="button" data-model-rename="'+esc(m.id)+'">Переименовать</button> <button type="button" data-model-replace="'+esc(m.id)+'">Заменить файл</button></li>').join("")||"<li>3D-модели не добавлены</li>";const preview=models.find(m=>m.id===S.previewModel?.id)||models.find(m=>["STL","OBJ","STEP","STP"].includes(m.file_format));if(preview){if(S.viewer?.modelId!==preview.id||S.previewController)load3d(preview)}else{stopPreview();$("#viewer-note").textContent="Загрузите STL, OBJ или STEP для интерактивного просмотра."}}
 function selectedModels(){return Array.from(document.querySelectorAll(".model-check:checked"),x=>x.value)}
 $("#model-select-all").onchange=e=>document.querySelectorAll(".model-check").forEach(x=>x.checked=e.target.checked);
 async function modelBatch(action,target_part_id=null){

@@ -1,18 +1,20 @@
 """Catalogue editing endpoints. All writes are scoped to the active project."""
 import json
+import hashlib
 import sqlite3
 import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, File, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from .main import app, connect, current_user, org_for, project_admin, stamp, Part, FILES
 from .features import MODELS
 
 
 class PartEdit(Part):
+    model_config = ConfigDict(extra='forbid')
     expected_revision: int = Field(ge=1)
     summary: str = Field(default="Редактирование карточки", max_length=500)
 
@@ -169,3 +171,82 @@ def document_preview(did: str, user=Depends(current_user)):
     if not mime:
         raise HTTPException(415, "Предпросмотр доступен для PDF, PNG и JPEG. Скачайте исходный файл.")
     return FileResponse(path, media_type=mime, headers={"X-Content-Type-Options": "nosniff"})
+
+
+class ModelRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filename: str = Field(min_length=1, max_length=240)
+
+
+def checked_model_name(name):
+    name = name.strip()
+    if not name or any(ch in name for ch in '/\\\\:*?"<>|') or any(ord(ch) < 32 for ch in name):
+        raise HTTPException(400, "Некорректное имя 3D-файла")
+    ext = Path(name).suffix.lower()
+    if ext not in {".stl", ".obj", ".step", ".stp"}:
+        raise HTTPException(415, "Поддерживаются STL, OBJ, STEP и STP")
+    return name, ext
+
+
+@app.patch("/api/models/{mid}")
+def rename_model(mid: str, data: ModelRename, user=Depends(current_user)):
+    oid = org_for(user)
+    name, ext = checked_model_name(data.filename)
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT file_format FROM part_models WHERE id=? AND organization_id=?", (mid, oid)).fetchone()
+        if not row:
+            raise HTTPException(404, "3D-модель не найдена")
+        if ext[1:].upper() != row["file_format"]:
+            raise HTTPException(400, "Для изменения формата загрузите новый файл")
+        db.execute("UPDATE part_models SET original_filename=? WHERE id=? AND organization_id=?", (name, mid, oid))
+    return {"id": mid, "filename": name}
+
+
+@app.put("/api/models/{mid}/file")
+async def replace_model(mid: str, file: UploadFile = File(...), user=Depends(current_user)):
+    oid = org_for(user)
+    path = None
+    try:
+        name, ext = checked_model_name(file.filename or "")
+        with connect() as db:
+            row = db.execute("SELECT part_id,storage_path FROM part_models WHERE id=? AND organization_id=?", (mid, oid)).fetchone()
+            if not row:
+                raise HTTPException(404, "3D-модель не найдена")
+        folder = MODELS / oid / row["part_id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (str(uuid.uuid4()) + ext)
+        size = 0
+        checksum = hashlib.sha256()
+        with path.open("xb") as stream:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > 250 * 1024 * 1024:
+                    raise HTTPException(413, "Максимальный размер 3D-модели — 250 МБ")
+                stream.write(chunk)
+                checksum.update(chunk)
+        if not size:
+            raise HTTPException(400, "Файл модели пуст")
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE part_models SET original_filename=?,file_format=?,storage_path=?,size_bytes=?,checksum_sha256=?
+                WHERE id=? AND organization_id=? AND storage_path=? AND part_id=?""",
+                (name, ext[1:].upper(), str(path), size, checksum.hexdigest(), mid, oid, row["storage_path"], row["part_id"]))
+            if changed.rowcount != 1:
+                raise HTTPException(409, "Модель была изменена или перемещена. Обновите карточку.")
+    except Exception:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+    cleanup_failed = False
+    try:
+        previous = Path(row["storage_path"]).resolve()
+        if MODELS in previous.parents:
+            previous.unlink(missing_ok=True)
+        else:
+            cleanup_failed = True
+    except OSError:
+        cleanup_failed = True
+    return {"id": mid, "filename": name, "format": ext[1:].upper(), "size_bytes": size, "cleanup_failed": cleanup_failed}

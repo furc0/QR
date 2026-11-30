@@ -28,6 +28,23 @@ def migrate_0003_mobile():
 migrate_0003_mobile()
 
 
+def migrate_0004_immutable_card_numbers():
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("""CREATE TRIGGER IF NOT EXISTS protect_card_number_update
+            BEFORE UPDATE ON card_numbers
+            WHEN NEW.number <> OLD.number
+              OR (NEW.part_id IS NOT OLD.part_id AND
+                  (NEW.part_id IS NOT NULL OR EXISTS(SELECT 1 FROM parts WHERE id=OLD.part_id)))
+            BEGIN SELECT RAISE(ABORT, 'Card number is immutable'); END""")
+        c.execute("""CREATE TRIGGER IF NOT EXISTS protect_card_number_delete
+            BEFORE DELETE ON card_numbers
+            BEGIN SELECT RAISE(ABORT, 'Card numbers cannot be reused'); END""")
+
+
+migrate_0004_immutable_card_numbers()
+
+
 def catalogue_id():
     with connect() as c:
         return c.execute("SELECT id FROM catalogue_identity WHERE singleton=1").fetchone()["id"]
