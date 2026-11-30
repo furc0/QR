@@ -111,9 +111,13 @@ class Part(BaseModel):
     mass:str=""
     dimensions:str=""
     category_id:str|None=None
+class PartCreate(Part):
+    parent_id: str | None = None
+    quantity: float = Field(default=1, gt=0, allow_inf_nan=False)
+
 class Bom(BaseModel):
     component_part_id:str
-    quantity:float=Field(gt=0)
+    quantity:float=Field(gt=0,allow_inf_nan=False)
     unit_code:str="шт."
     position_no:int=0
 
@@ -158,17 +162,23 @@ def parts(q:str="",kind:str="",u=Depends(current_user)):
     with connect() as c: rows=c.execute(sql,args).fetchall()
     return [dict(x) for x in rows]
 @app.post("/api/parts")
-def create_part(data:Part,u=Depends(current_user)):
+def create_part(data:PartCreate,u=Depends(current_user)):
     if data.kind not in ("part","assembly"): raise HTTPException(400,"Недопустимый тип")
     part_code,title=data.part_code.strip(),data.title.strip()
     if not part_code or not title: raise HTTPException(400,"Код и наименование обязательны")
     oid,t,pid=org_for(u),stamp(),str(uuid.uuid4())
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if data.parent_id and not c.execute("SELECT 1 FROM parts WHERE id=? AND organization_id=? AND kind='assembly'",(data.parent_id,oid)).fetchone():
+            raise HTTPException(404,"Родительская сборка не найдена")
         if data.category_id and not c.execute("SELECT 1 FROM categories WHERE id=? AND organization_id=?",(data.category_id,oid)).fetchone():
             raise HTTPException(404,"Категория не найдена в этой организации")
         try:
             c.execute("INSERT INTO parts(id,organization_id,part_code,title,description,kind,material,mass,dimensions,created_at,updated_at,category_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(pid,oid,part_code,title,data.description,data.kind,data.material,data.mass,data.dimensions,t,t,data.category_id))
-            c.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?)",(str(uuid.uuid4()),pid,1,json.dumps(data.model_dump(),ensure_ascii=False),"Создание",t))
+            c.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?)",(str(uuid.uuid4()),pid,1,json.dumps(data.model_dump(exclude={"parent_id","quantity"}),ensure_ascii=False),"Создание",t))
+            if data.parent_id:
+                pos=c.execute("SELECT COALESCE(MAX(position_no),0)+1 FROM bom_items WHERE organization_id=? AND assembly_part_id=?",(oid,data.parent_id)).fetchone()[0]
+                c.execute("INSERT INTO bom_items VALUES(?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),oid,data.parent_id,pid,data.quantity,"шт.",pos,t))
         except sqlite3.IntegrityError as exc:
             message = str(exc)
             if "UNIQUE constraint failed: parts.organization_id, parts.part_code" in message:
@@ -191,6 +201,7 @@ def add_bom(pid:str,data:Bom,u=Depends(current_user)):
     oid,t=org_for(u),stamp()
     if pid==data.component_part_id: raise HTTPException(400,"Сборка не может содержать саму себя")
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         parent=c.execute("SELECT kind FROM parts WHERE id=? AND organization_id=?",(pid,oid)).fetchone()
         comp=c.execute("SELECT id FROM parts WHERE id=? AND organization_id=?",(data.component_part_id,oid)).fetchone()
         if not parent or parent["kind"]!="assembly": raise HTTPException(400,"Родитель должен быть сборкой")
@@ -207,7 +218,9 @@ async def upload(pid:str,file:UploadFile=File(...),u=Depends(current_user)):
     oid,t=org_for(u),stamp()
     with connect() as c:
         if not c.execute("SELECT 1 FROM parts WHERE id=? AND organization_id=?",(pid,oid)).fetchone(): raise HTTPException(404,"Карточка не найдена")
-    raw=await file.read()
+    raw=await file.read(100*1024*1024+1)
+    await file.close()
+    if not raw: raise HTTPException(400,"Пустой документ")
     if len(raw)>100*1024*1024: raise HTTPException(413,"Максимум 100 МБ на файл в MVP")
     did,vid=str(uuid.uuid4()),str(uuid.uuid4()); folder=FILES/oid/pid/did; folder.mkdir(parents=True,exist_ok=True)
     path=folder/"v1.bin"; path.write_bytes(raw); name=Path(file.filename or "document.bin").name[:240]
@@ -224,7 +237,7 @@ def download(did:str,u=Depends(current_user)):
     path=Path(r["storage_path"]).resolve()
     if FILES not in path.parents or not path.is_file(): raise HTTPException(404,"Файл отсутствует")
     return FileResponse(path,filename=r["original_filename"])
-from . import features, projects, mobile
+from . import features, projects, mobile, editors
 
 if "QR_LAN_ORIGINS" in os.environ:
     import ipaddress
