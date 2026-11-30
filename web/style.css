@@ -46,3 +46,19 @@ body:not(.signed-in):not(.choosing-server) #settings {display:none!important}
 #mobile-presence{font-size:11px;margin-top:5px;color:#92b5ae}
 
 #mobile-pairing{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}.pair-address{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}.pair-address img{width:170px;height:170px;object-fit:contain;background:white;padding:5px}
+
+/* Catalogue editors */
+.description-lines{white-space:pre-wrap}
+#description-items{display:grid;gap:6px}
+.description-item{display:flex;gap:6px;align-items:flex-start}
+.description-item textarea{flex:1;min-width:0;min-height:48px}
+#part-form{max-height:90vh;overflow:auto}
+#bom-form select,#model-move-form select{min-width:180px;max-width:100%}
+#bom-form input{min-width:55px;max-width:100px}
+.assembly-tree-cell{white-space:normal;overflow-wrap:anywhere}
+.assembly-toggle{padding:2px 6px;margin-right:4px}
+#assembly-rows td:last-child button{margin:2px}
+#models-list input[type=checkbox],#model-select-all{width:auto;min-width:0}
+#drawing-content iframe{border:1px solid #607080;width:100%;height: min(75vh,900px);background:white}
+#drawing-content img{max-width:100%;height:auto;background:white}
+#drawing-preview{margin-top:12px}

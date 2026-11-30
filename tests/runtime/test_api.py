@@ -168,3 +168,41 @@ def test_private_sections_require_authentication_and_are_not_cached():
         response = client.get(path)
         assert response.status_code == 401, path
         assert response.headers["cache-control"] == "no-store"
+
+def test_catalog_editors_and_nested_bom():
+    a = create_part("EDIT-ASM", "Assembly", "assembly")
+    r = client.post("/api/parts", headers=auth(), json={"part_code":"EDIT-SUB","title":"Subassembly","kind":"assembly","parent_id":a})
+    assert r.status_code == 200, r.text
+    sub = r.json()["id"]
+    r = client.post("/api/parts", headers=auth(), json={"part_code":"EDIT-LEAF","title":"Leaf","parent_id":sub,"quantity":3})
+    assert r.status_code == 200, r.text
+    leaf = r.json()["id"]
+    tree = client.get("/api/parts/"+a+"/tree", headers=auth()).json()
+    assert {x["component_part_id"] for x in tree} == {sub,leaf}
+    row = next(x for x in tree if x["component_part_id"] == leaf)
+    assert row["quantity"] == 3
+    data = {"part_code":"EDIT-LEAF","title":"New leaf","description":"First\\nSecond","expected_revision":1}
+    r = client.put("/api/parts/"+leaf, headers=auth(), json=data)
+    assert r.status_code == 200, r.text
+    assert r.json()["revision"] == 2
+    assert client.put("/api/parts/"+leaf, headers=auth(), json=data).status_code == 409
+    assert len(client.get("/api/parts/"+leaf+"/revisions", headers=auth()).json()) == 2
+    assert client.patch("/api/parts/"+sub+"/bom/"+row["id"], headers=auth(), json={"quantity":5,"unit_code":"шт.","position_no":2}).status_code == 200
+    assert client.delete("/api/parts/"+sub+"/bom/"+row["id"], headers=auth()).status_code == 200
+    assert client.get("/api/parts/"+leaf, headers=auth()).status_code == 200
+    assert client.patch("/api/project",headers=auth(),json={"name":"Edited project"}).status_code == 200
+
+def test_model_batch_and_document_preview():
+    a = create_part("BATCH-1", "Source")
+    b = create_part("BATCH-2", "Target")
+    mid = client.post("/api/parts/"+a+"/models", headers=auth(), files={"file":("test.stl",b"solid test","model/stl")}).json()["id"]
+    path = "/api/parts/"+a+"/models/batch"
+    assert client.post(path,headers=auth(),json={"ids":[mid,"missing"],"action":"move","target_part_id":b}).status_code == 404
+    assert client.post(path,headers=auth(),json={"ids":[mid],"action":"move","target_part_id":b}).status_code == 200
+    assert client.get("/api/parts/"+a+"/models",headers=auth()).json() == []
+    assert client.get("/api/models/"+mid+"/download",headers=auth()).content == b"solid test"
+    assert client.post("/api/parts/"+b+"/models/batch",headers=auth(),json={"ids":[mid],"action":"delete"}).status_code == 200
+    assert client.get("/api/models/"+mid+"/download",headers=auth()).status_code == 404
+    doc = client.post("/api/parts/"+a+"/documents",headers=auth(),files={"file":("drawing.pdf",b"%PDF-1.4","application/pdf")}).json()["document_id"]
+    assert client.get("/api/documents/"+doc+"/preview",headers=auth()).headers["content-type"] == "application/pdf"
+    assert client.get("/api/documents/"+doc+"/preview").status_code == 401
